@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func newLayout(s string, width int, wrap, hex bool) *layout {
@@ -48,6 +49,34 @@ func TestLongLineIsCut(t *testing.T) {
 	l = newLayout(strings.Repeat("y", maxLine)+"\nz", 80, false, false)
 	if got, want := starts(l), []int64{0, maxLine + 1}; !slices.Equal(got, want) {
 		t.Fatalf("starts %v, want %v", got, want)
+	}
+}
+
+// A long line is cut at the start of a UTF-8 character, not inside it, so
+// no character turns into '·' at a cut.
+func TestLongLineIsCutBetweenCharacters(t *testing.T) {
+	for _, text := range []string{
+		"x" + strings.Repeat("я", maxLine),                             // 2-byte characters, cuts fall inside them
+		strings.Repeat("中", maxLine),                                   // 3-byte characters
+		strings.Repeat("\n", maxLine-1) + strings.Repeat("𝄞", maxLine), // the line starts 1 byte before a cut, in its first character
+	} {
+		l := newLayout(text, 80, false, false)
+		ss := starts(l)
+		for _, s := range ss {
+			line, _ := l.readLine(s)
+			if !utf8.Valid(line) {
+				t.Fatalf("piece at %d is not valid UTF-8: % x…% x", s, line[:min(len(line), 4)], line[max(len(line)-4, 0):])
+			}
+		}
+		k := 0
+		for off := int64(0); off < l.size; off++ {
+			for k+1 < len(ss) && ss[k+1] <= off {
+				k++
+			}
+			if got := l.lineStart(off); got != ss[k] {
+				t.Fatalf("lineStart(%d) = %d, want %d", off, got, ss[k])
+			}
+		}
 	}
 }
 

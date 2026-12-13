@@ -14,8 +14,9 @@ import (
 
 const (
 	// maxLine is the longest line shown as one: a longer line is cut at
-	// offsets that are multiples of maxLine, so its pieces can be found
-	// from anywhere by looking back at most 2*maxLine bytes.
+	// offsets that are multiples of maxLine (moved back to the start of a
+	// UTF-8 character, see cut), so its pieces can be found from anywhere by
+	// looking back at most 2*maxLine bytes.
 	maxLine  = 4096
 	tabWidth = 8
 	hexWidth = 16 // bytes in a hex row
@@ -46,15 +47,35 @@ func (l *layout) read(off int64, n int) []byte {
 // readLine returns the line (or piece of a long line) starting at start,
 // without its "\n" and a "\r" before it, and where the next one starts.
 func (l *layout) readLine(start int64) (line []byte, next int64) {
-	b := l.read(start, maxLine+1)
-	if i := bytes.IndexByte(b, '\n'); i >= 0 {
+	b := l.read(start, maxLine+utf8.UTFMax)
+	if i := bytes.IndexByte(b[:min(len(b), maxLine+1)], '\n'); i >= 0 {
 		return bytes.TrimSuffix(b[:i], []byte{'\r'}), start + int64(i) + 1
 	}
 	if len(b) > maxLine {
-		end := start - start%maxLine + maxLine
+		m := start - start%maxLine + maxLine
+		end := l.cut(m)
+		if end <= start { // the line starts in the character that m falls in
+			end = l.cut(m + maxLine)
+		}
 		return b[:end-start], end
 	}
 	return b, start + int64(len(b))
+}
+
+// cut returns where a long line is cut near the multiple of maxLine m: at m,
+// or up to 3 bytes earlier, at the start of the UTF-8 character that m
+// falls in, so that the character is not split between two pieces.
+func (l *layout) cut(m int64) int64 {
+	b := l.read(m-utf8.UTFMax+1, utf8.UTFMax) // the 3 bytes before m and the one at m
+	if len(b) < utf8.UTFMax {
+		return m
+	}
+	for k := len(b) - 1; k >= 0; k-- {
+		if utf8.RuneStart(b[k]) {
+			return m - int64(len(b)-1-k)
+		}
+	}
+	return m // not UTF-8
 }
 
 // lineStart returns where the line (or piece) holding off starts.
@@ -64,8 +85,9 @@ func (l *layout) lineStart(off int64) int64 {
 	if i := bytes.LastIndexByte(l.read(from, int(off-from)), '\n'); i >= 0 {
 		s = from + int64(i) + 1
 	} else if from > 0 {
-		// A line longer than 2*maxLine: this multiple of maxLine starts a piece.
-		s = off - off%maxLine - maxLine
+		// A line longer than 2*maxLine: a piece starts at the cut near this
+		// multiple of maxLine.
+		s = l.cut(off - off%maxLine - maxLine)
 	}
 	for {
 		_, next := l.readLine(s)
